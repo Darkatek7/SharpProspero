@@ -74,8 +74,10 @@ public static unsafe class FileSystem
 
     // The kernel re-reads a directory into a buffer of its own when a caller's is too small to hold one
     // record, but only for a request between 512 bytes and 64 kilobytes. Staying inside that band keeps
-    // that second chance available.
-    private const int ReadBufferSize = 8192;
+    // that second chance available. 64 kilobytes, not less: with kstuff (11.00, 13.00) and Relapse
+    // (13.20) loaded, an 8 KiB read of a /data directory is refused with EINVAL (0x80020016) while a
+    // 64 KiB one lists it, and reading and writing the files in it work either way.
+    private const int ReadBufferSize = 65536;
 
     // What a failed listing is reported as. The open, the read and the retry are one operation as far as
     // a caller is concerned, and naming the individual call would say more about the SDK than the fault.
