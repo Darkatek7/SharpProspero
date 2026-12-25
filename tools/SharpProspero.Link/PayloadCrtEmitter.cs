@@ -3548,6 +3548,9 @@ public static class PayloadCrtEmitter
         fwDoneJumps.Add(b.Count - 4);
         WriteRel32InBLocal(kiNot13Jump, b.Count);
 
+        // FW 14.00-14.42: one value (ps5-payload-sdk crt/kernel.c). Not run on a 14.x console yet.
+        EmitFwCase(0x14, 0x028D9EA0);
+
         // Default: unsupported FW
         b.AddRange([0xE9, 0, 0, 0, 0]);                     // jmp .Lki_fail_enosys
         int kiEnosysJump3 = b.Count - 4;
@@ -3563,7 +3566,7 @@ public static class PayloadCrtEmitter
         AddRel(RelocSymbol.Allproc, b.Count - 4);
 
         // ---- Set VMSPACE_VM_PMAP offset based on FW version ----
-        // ecx still has the major FW version byte (1-13).
+        // ecx still has the major FW version byte (BCD, 1-0x14).
         // eax still has the masked FW version (0xMMSS0000).
         // FW 1.00-1.02 -> 0x2c0, FW 1.05-5.x -> 0x2e0, FW 6+ -> 0x2e8.
         b.AddRange([0x83, 0xF9, 0x01]);                      // cmp ecx, 1
@@ -3601,7 +3604,7 @@ public static class PayloadCrtEmitter
         b[vmpmDoneJump2] = (byte)(vmpmDone - (vmpmDoneJump2 + 1));
 
         // ---- Populate TEXT_BASE, BUS_DATA_DEVICES, TARGETID, UTOKEN_FLAGS ----
-        // ecx = major FW version (1-13), rdx = allproc (needed by R/W probe).
+        // ecx = major FW version (BCD, 1-0x14), rdx = allproc (needed by R/W probe).
         // Save rdx (allproc) in rbx (callee-saved, pushed in prologue, free).
         b.AddRange([0x48, 0x89, 0xD3]);                      // mov rbx, rdx
 
@@ -3609,11 +3612,11 @@ public static class PayloadCrtEmitter
         b.AddRange([0xE9, 0, 0, 0, 0]);                      // jmp .Lpast_table
         int jmpPastTableAt = b.Count - 4;
 
-        // Per-FW data table: 14 entries, 16 bytes each (index 0 unused).
+        // Per-FW data table: 15 entries, 16 bytes each (index 0 unused).
         // Format: textBaseNeg(u32) + busDataOff(u32) + secFlagsOff(u32) + rootvnodeOff(u32).
         // Values verified from the firmware offset table in the CRT.
         // rootvnodeOff values for FW 1-10 verified against the published offset table;
-        // FW 11-13 are zero (unverified) and cause CrtGetRootVnode to return 0.
+        // FW 11-14 are zero (unverified) and cause CrtGetRootVnode to return 0.
         int kiTableStart = b.Count;
         uint[][] fwTableData =
         [
@@ -3631,6 +3634,7 @@ public static class PayloadCrtEmitter
             [0x00D30000, 0x02075718, 0x00D8C064, 0         ], // [11] FW 11.x (rootvnode unverified)
             [0x00D50000, 0x020757E8, 0x00D83064, 0         ], // [12] FW 12.x (rootvnode unverified)
             [0x00CB0000, 0x020981E8, 0x00D99064, 0         ], // [13] FW 13.x (rootvnode unverified)
+            [0x00CE0000, 0x020A8878, 0x00DA4064, 0         ], // [14] FW 14.x (rootvnode unverified)
         ];
         foreach (uint[] entry in fwTableData)
             foreach (uint v in entry)
@@ -3646,8 +3650,8 @@ public static class PayloadCrtEmitter
         WriteRel32InBLocal(jmpPastTableAt, pastTable);
 
         // ecx holds the version major byte in BCD form (single-digit majors 1..9 encode as
-        // 0x01..0x09; two-digit majors 10..13 encode as 0x10..0x13). The row table is packed
-        // linearly, so map BCD 0x10..0x13 to linear 10..13 by subtracting 6. Values below
+        // 0x01..0x09; two-digit majors 10..14 encode as 0x10..0x14). The row table is packed
+        // linearly, so map BCD 0x10..0x14 to linear 10..14 by subtracting 6. Values below
         // 0x10 already sit at their linear index.
         b.AddRange([0x83, 0xF9, 0x10]);                      // cmp ecx, 0x10
         b.AddRange([0x72, 0x03]);                            // jb +3 -> skip subtract

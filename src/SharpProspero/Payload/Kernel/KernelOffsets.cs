@@ -164,6 +164,20 @@ public static class KernelOffsets
     public const uint Fw1342 = 0x13420000;
     /// <summary>Firmware 13.60.</summary>
     public const uint Fw1360 = 0x13600000;
+    /// <summary>Firmware 14.00.</summary>
+    public const uint Fw1400 = 0x14000000;
+    /// <summary>Firmware 14.10.</summary>
+    public const uint Fw1410 = 0x14100000;
+    /// <summary>Firmware 14.20.</summary>
+    public const uint Fw1420 = 0x14200000;
+    /// <summary>Firmware 14.22.</summary>
+    public const uint Fw1422 = 0x14220000;
+    /// <summary>Firmware 14.23.</summary>
+    public const uint Fw1423 = 0x14230000;
+    /// <summary>Firmware 14.40.</summary>
+    public const uint Fw1440 = 0x14400000;
+    /// <summary>Firmware 14.42.</summary>
+    public const uint Fw1442 = 0x14420000;
 
     /// <summary>
     /// Returns the kdata-relative offset of the <c>allproc</c> list head for the given
@@ -200,6 +214,8 @@ public static class KernelOffsets
         Fw1300 or Fw1320 => 0x28C5E00,
 
         Fw1340 or Fw1342 or Fw1360 => 0x28C9E80,
+
+        Fw1400 or Fw1410 or Fw1420 or Fw1422 or Fw1423 or Fw1440 or Fw1442 => 0x28D9EA0,
 
         _ => 0,
     };
@@ -243,6 +259,8 @@ public static class KernelOffsets
         Fw1300 or Fw1320 or Fw1340 or Fw1342 => 0x0D99064,
 
         Fw1360 => 0x0D9C064,
+
+        Fw1400 or Fw1410 or Fw1420 or Fw1422 or Fw1423 or Fw1440 or Fw1442 => 0x0DA4064,
 
         _ => 0,
     };
@@ -326,6 +344,8 @@ public static class KernelOffsets
         Fw1340 or Fw1342 => 0x3137510,
 
         Fw1360 => 0x314B510,
+
+        Fw1400 or Fw1410 or Fw1420 or Fw1422 or Fw1423 or Fw1440 or Fw1442 => 0x315B510,
 
         _ => 0,
     };
