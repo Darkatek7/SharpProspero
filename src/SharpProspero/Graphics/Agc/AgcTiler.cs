@@ -102,6 +102,9 @@ public static partial class AgcTiler
         if ((ulong)linearLen < linearNeeded)
             throw new ArgumentException("The linear span is smaller than this mip requires.", "linear");
 
+        if (TryMoveFast(dest, src, desc, summary, equation, mipLevel, arraySlice, destIsTiled))
+            return;
+
         for (uint zc = 0; zc < zBack; zc++)
         {
             for (uint y = 0; y < mip.Height; y++)
@@ -121,6 +124,145 @@ public static partial class AgcTiler
                         else
                             src.Slice((int)tiledOffset, elemBytes).CopyTo(dest.Slice((int)linearOffset, elemBytes));
                     }
+                }
+            }
+        }
+    }
+
+    // The common scan-out case: a 32-bit, single-sample, single-mip 2D render target (the display's
+    // 1920x1080 frame among them). Its 64 KiB blocks are 128x128 pixels and its 8x8-pixel micro-tiles
+    // hold 16 bytes of a row in each half, so whole blocks move in wide copies instead of one element
+    // at a time. The display calls Tile on every frame; this is the difference between a playable and
+    // an unplayable frame rate there. Anything else takes the fully general path below.
+    private static unsafe bool TryMoveFast(Span<byte> dest, ReadOnlySpan<byte> src, in AgcSurfaceDescription desc,
+        in AgcTilingSummary s, int equation, uint mipLevel, uint arraySlice, bool destIsTiled)
+    {
+        if (mipLevel != 0 || arraySlice != 0) return false;
+        if (desc.TileMode != AgcTileMode.RenderTarget || desc.Dimension != AgcSurfaceDimension.TwoD) return false;
+        if (desc.BytesPerElement != 4 || desc.Depth != 1 || desc.NumFragments != 1 || desc.NumMips != 1 || desc.NumSlices != 1) return false;
+        if (desc.TexelsPerElementWide != 1 || desc.TexelsPerElementTall != 1 || desc.MultiElementMultiplier != 1) return false;
+        if (equation != 2 || s.IsMicro || s.NumColorFragmentsLog2 != 0 || s.NumDepthFragmentsLog2 != 0) return false;
+        if (s.BlockWidthLog2 != 7 || s.BlockHeightLog2 != 7 || s.BlockDepthLog2 != 0 || s.BlockSizeInBytesLog2 != 16) return false;
+
+        AgcTilingMip mip = s.Mips[0];
+        fixed (byte* destBase = dest)
+        fixed (byte* srcBase = src)
+        fixed (ushort* bases = Fast32.MicroTileBase)
+        {
+            if (destIsTiled) CopyLinearToTiled(destBase, srcBase, bases, mip.Width, mip.Height);
+            else CopyTiledToLinear(destBase, srcBase, bases, mip.Width, mip.Height);
+        }
+        return true;
+    }
+
+    // The base of each 8x8-pixel micro-tile within a 128x128-pixel block, by (tileY * 16 + tileX).
+    // Built once from the same address equation the general path uses, so the two cannot disagree.
+    private static class Fast32
+    {
+        internal static readonly ushort[] MicroTileBase = Build();
+
+        private static ushort[] Build()
+        {
+            var table = new ushort[256];
+            for (uint ty = 0; ty < 16; ty++)
+                for (uint tx = 0; tx < 16; tx++)
+                    table[(ty << 4) | tx] = (ushort)ComputeFinalOffset(2, ComputeOffsetBase(2, ty * 8, 0, 0), tx * 8);
+            return table;
+        }
+    }
+
+    private static unsafe byte* TileAddress(byte* block, ushort* bases, uint x, uint y) =>
+        block + bases[((y >> 3) << 4) | (x >> 3)]
+        + (((y & 7) << 4) | ((x & 3) << 2) | (((x >> 2) & 1) << 7));
+
+    private static unsafe void CopyLinearToTiled(byte* tiled, byte* linear, ushort* bases, uint width, uint height)
+    {
+        uint blocksWide = (width + 127) >> 7, blocksHigh = (height + 127) >> 7;
+        nuint rowBytes = (nuint)width * 4;
+        for (uint by = 0; by < blocksHigh; by++)
+        {
+            uint yBlock = by << 7;
+            uint rowsInBlock = Math.Min(128u, height - yBlock), tilesY = rowsInBlock >> 3;
+            for (uint bx = 0; bx < blocksWide; bx++)
+            {
+                uint xBlock = bx << 7;
+                uint colsInBlock = Math.Min(128u, width - xBlock), tilesX = colsInBlock >> 3;
+                byte* block = tiled + ((nuint)(by * blocksWide + bx) << 16);
+                for (uint ty = 0; ty < tilesY; ty++)
+                {
+                    byte* srcRow = linear + (nuint)(yBlock + (ty << 3)) * rowBytes + (nuint)xBlock * 4;
+                    uint baseIndex = ty << 4;
+                    for (uint tx = 0; tx < tilesX; tx++)
+                    {
+                        byte* tile = block + bases[baseIndex | tx];
+                        byte* s = srcRow + (nuint)tx * 32;
+                        for (uint r = 0; r < 8; r++)
+                        {
+                            byte* sr = s + (nuint)r * rowBytes;
+                            byte* dr = tile + (r << 4);
+                            *(UInt128*)dr = *(UInt128*)sr;
+                            *(UInt128*)(dr + 128) = *(UInt128*)(sr + 16);
+                        }
+                    }
+                }
+                // Right edge (columns past the last whole micro-tile) and bottom edge (rows past the last whole micro-tile).
+                for (uint ly = 0; ly < rowsInBlock; ly++)
+                {
+                    byte* srcLine = linear + (nuint)(yBlock + ly) * rowBytes + (nuint)xBlock * 4;
+                    for (uint lx = tilesX << 3; lx < colsInBlock; lx++)
+                        *(uint*)TileAddress(block, bases, lx, ly) = *(uint*)(srcLine + (nuint)lx * 4);
+                }
+                for (uint ly = tilesY << 3; ly < rowsInBlock; ly++)
+                {
+                    byte* srcLine = linear + (nuint)(yBlock + ly) * rowBytes + (nuint)xBlock * 4;
+                    for (uint lx = 0; lx < (tilesX << 3); lx++)
+                        *(uint*)TileAddress(block, bases, lx, ly) = *(uint*)(srcLine + (nuint)lx * 4);
+                }
+            }
+        }
+    }
+
+    private static unsafe void CopyTiledToLinear(byte* linear, byte* tiled, ushort* bases, uint width, uint height)
+    {
+        uint blocksWide = (width + 127) >> 7, blocksHigh = (height + 127) >> 7;
+        nuint rowBytes = (nuint)width * 4;
+        for (uint by = 0; by < blocksHigh; by++)
+        {
+            uint yBlock = by << 7;
+            uint rowsInBlock = Math.Min(128u, height - yBlock), tilesY = rowsInBlock >> 3;
+            for (uint bx = 0; bx < blocksWide; bx++)
+            {
+                uint xBlock = bx << 7;
+                uint colsInBlock = Math.Min(128u, width - xBlock), tilesX = colsInBlock >> 3;
+                byte* block = tiled + ((nuint)(by * blocksWide + bx) << 16);
+                for (uint ty = 0; ty < tilesY; ty++)
+                {
+                    byte* dstRow = linear + (nuint)(yBlock + (ty << 3)) * rowBytes + (nuint)xBlock * 4;
+                    uint baseIndex = ty << 4;
+                    for (uint tx = 0; tx < tilesX; tx++)
+                    {
+                        byte* tile = block + bases[baseIndex | tx];
+                        byte* d = dstRow + (nuint)tx * 32;
+                        for (uint r = 0; r < 8; r++)
+                        {
+                            byte* dr = d + (nuint)r * rowBytes;
+                            byte* sr = tile + (r << 4);
+                            *(UInt128*)dr = *(UInt128*)sr;
+                            *(UInt128*)(dr + 16) = *(UInt128*)(sr + 128);
+                        }
+                    }
+                }
+                for (uint ly = 0; ly < rowsInBlock; ly++)
+                {
+                    byte* dstLine = linear + (nuint)(yBlock + ly) * rowBytes + (nuint)xBlock * 4;
+                    for (uint lx = tilesX << 3; lx < colsInBlock; lx++)
+                        *(uint*)(dstLine + (nuint)lx * 4) = *(uint*)TileAddress(block, bases, lx, ly);
+                }
+                for (uint ly = tilesY << 3; ly < rowsInBlock; ly++)
+                {
+                    byte* dstLine = linear + (nuint)(yBlock + ly) * rowBytes + (nuint)xBlock * 4;
+                    for (uint lx = 0; lx < (tilesX << 3); lx++)
+                        *(uint*)(dstLine + (nuint)lx * 4) = *(uint*)TileAddress(block, bases, lx, ly);
                 }
             }
         }
